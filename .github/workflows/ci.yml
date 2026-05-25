@@ -23,4 +23,4 @@ jobs:
           pip install -r requirements.txt
 
       - name: Run tests
-        run: pytest --cov=modules --cov=config --cov-report=term-missing
+        run: pytest --cov=modules --cov=config --cov=mcp_server --cov-report=term-missing

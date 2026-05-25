@@ -9,23 +9,26 @@ from uuid import uuid4
 
 from config.logging_config import configure_logging
 from config.settings import AppSettings, get_settings
+from mcp_server.reservation_writer import ReservationWriter
+from mcp_server.server import create_mcp_server
 from modules.admin_notification import AdminNotificationService
 from modules.db_handler import ReservationNotFoundError
+from modules.mcp_client import ReservationMcpClient
 from modules.ollama_client import (
     OllamaClient,
     OllamaConnectionError,
     OllamaModelError,
 )
-from modules.rag_service import (
-    ReservationRequestInput,
-    reservation_workflow_context,
+from modules.orchestration_service import (
+    ReservationSystemInput,
+    reservation_system_context,
 )
 
 LOGGER = logging.getLogger(__name__)
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Create the CLI parser for runtime checks and HITL operations."""
+    """Create the CLI parser for runtime checks and unified orchestration."""
 
     parser = argparse.ArgumentParser(
         description="Local RAG reservation chatbot CLI.",
@@ -37,12 +40,28 @@ def build_parser() -> argparse.ArgumentParser:
         help="Validate the local Ollama runtime and model availability.",
     )
 
+    ask_parser = subparsers.add_parser(
+        "ask",
+        help="Run the FAQ/RAG path for a general user question.",
+    )
+    ask_parser.add_argument("--thread-id", help="Optional workflow thread identifier.")
+    ask_parser.add_argument(
+        "--message",
+        required=True,
+        help="User-facing question or request.",
+    )
+
     submit_parser = subparsers.add_parser(
         "submit",
-        help="Submit a reservation request for administrator approval.",
+        help="Submit a reservation request into the unified workflow.",
     )
     submit_parser.add_argument("--thread-id", help="Optional workflow thread identifier.")
     submit_parser.add_argument("--name", required=True, help="Customer full name.")
+    submit_parser.add_argument(
+        "--car-number",
+        required=True,
+        help="Vehicle identifier used for the final reservation write.",
+    )
     submit_parser.add_argument("--service", required=True, help="Reservation service name.")
     submit_parser.add_argument("--date", required=True, help="Reservation date.")
     submit_parser.add_argument("--time", required=True, help="Reservation time.")
@@ -106,6 +125,16 @@ def build_admin_notifier(settings: AppSettings) -> AdminNotificationService:
     )
 
 
+def build_mcp_client(settings: AppSettings) -> ReservationMcpClient:
+    """Build the local MCP client used by the unified pipeline."""
+
+    return ReservationMcpClient(
+        server_factory=lambda: create_mcp_server(
+            writer=ReservationWriter(settings.mcp_reservations_file_full_path)
+        )
+    )
+
+
 def validate_local_runtime(settings: AppSettings) -> None:
     """Validate that Ollama is running and required models are available."""
 
@@ -126,28 +155,50 @@ def validate_local_runtime(settings: AppSettings) -> None:
         raise SystemExit(1) from exc
 
 
+def handle_ask_command(args: argparse.Namespace, settings: AppSettings) -> int:
+    """Run the FAQ/RAG path for a general user message."""
+
+    thread_id = args.thread_id or f"thread-{uuid4().hex[:12]}"
+    with reservation_system_context(
+        settings=settings,
+        admin_notifier=build_admin_notifier(settings),
+        mcp_client=build_mcp_client(settings),
+    ) as orchestrator:
+        result = orchestrator.process_user_request(
+            ReservationSystemInput(
+                thread_id=thread_id,
+                user_message=args.message,
+            )
+        )
+
+    print(result["final_user_message"])
+    print(f"Thread ID: {thread_id}")
+    print(f"Workflow status: {result.get('workflow_status', 'unknown')}")
+    return 0
+
+
 def handle_submit_command(args: argparse.Namespace, settings: AppSettings) -> int:
     """Submit a reservation request and pause for administrator review."""
 
     thread_id = args.thread_id or f"thread-{uuid4().hex[:12]}"
-    admin_notifier = build_admin_notifier(settings)
-
-    with reservation_workflow_context(
-        reservation_db_path=settings.sqlite_db_full_path,
-        checkpoint_db_path=settings.langgraph_checkpoint_db_full_path,
-        admin_notifier=admin_notifier,
-    ) as workflow:
-        result = workflow.submit_reservation(
-            ReservationRequestInput(
+    with reservation_system_context(
+        settings=settings,
+        admin_notifier=build_admin_notifier(settings),
+        mcp_client=build_mcp_client(settings),
+    ) as orchestrator:
+        result = orchestrator.process_user_request(
+            ReservationSystemInput(
                 thread_id=thread_id,
                 user_message=args.message,
                 customer_name=args.name,
+                car_number=args.car_number,
                 service_name=args.service,
                 reservation_date=args.date,
                 reservation_time=args.time,
                 party_size=args.party_size,
             )
         )
+
     print(result["final_user_message"])
     print(f"Thread ID: {thread_id}")
     if result.get("guardrail_redactions"):
@@ -156,10 +207,16 @@ def handle_submit_command(args: argparse.Namespace, settings: AppSettings) -> in
     if result.get("guardrail_block_reason"):
         print("Status: blocked_by_guardrails")
         return 1
-
-    record = workflow.get_reservation_status(thread_id)
-    print(f"Request ID: {record.request_id}")
-    print(f"Status: {record.status}")
+    if result.get("validation_error"):
+        print("Status: validation_failed")
+        return 1
+    if result.get("missing_fields"):
+        print("Status: collecting_details")
+        return 1
+    if result.get("reservation_request_id"):
+        print(f"Request ID: {result['reservation_request_id']}")
+    print(f"Workflow status: {result.get('workflow_status', 'unknown')}")
+    print(f"Approval status: {result.get('approval_status', 'not_started')}")
     return 0
 
 
@@ -172,49 +229,76 @@ def handle_admin_decision_command(
 ) -> int:
     """Resume a paused reservation workflow after an admin decision."""
 
-    admin_notifier = build_admin_notifier(settings)
-    with reservation_workflow_context(
-        reservation_db_path=settings.sqlite_db_full_path,
-        checkpoint_db_path=settings.langgraph_checkpoint_db_full_path,
-        admin_notifier=admin_notifier,
-    ) as workflow:
-        result = workflow.resume_after_admin_decision(
+    with reservation_system_context(
+        settings=settings,
+        admin_notifier=build_admin_notifier(settings),
+        mcp_client=build_mcp_client(settings),
+    ) as orchestrator:
+        result = orchestrator.resume_after_admin_decision(
             thread_id=thread_id,
             decision=decision,
             admin_comment=comment,
         )
-        record = workflow.get_reservation_status(thread_id)
+        state = orchestrator.get_state(thread_id)
 
     print(result["final_user_message"])
     print(f"Thread ID: {thread_id}")
-    print(f"Request ID: {record.request_id}")
-    print(f"Status: {record.status}")
-    if record.admin_comment:
-        print(f"Admin comment: {record.admin_comment}")
+    if state.get("reservation_request_id"):
+        print(f"Request ID: {state['reservation_request_id']}")
+    print(f"Workflow status: {state.get('workflow_status', 'unknown')}")
+    print(f"Approval status: {state.get('approval_status', 'unknown')}")
+    if state.get("admin_comment"):
+        print(f"Admin comment: {state['admin_comment']}")
+    if state.get("mcp_write_status"):
+        print(f"MCP write status: {state['mcp_write_status']}")
+    if state.get("mcp_file_path"):
+        print(f"MCP file path: {state['mcp_file_path']}")
     return 0
 
 
 def handle_status_command(thread_id: str, settings: AppSettings) -> int:
-    """Print the persisted status of a reservation request."""
+    """Print the persisted unified graph state for a workflow thread."""
 
-    admin_notifier = build_admin_notifier(settings)
-    with reservation_workflow_context(
-        reservation_db_path=settings.sqlite_db_full_path,
-        checkpoint_db_path=settings.langgraph_checkpoint_db_full_path,
-        admin_notifier=admin_notifier,
-    ) as workflow:
-        record = workflow.get_reservation_status(thread_id)
+    with reservation_system_context(
+        settings=settings,
+        admin_notifier=build_admin_notifier(settings),
+        mcp_client=build_mcp_client(settings),
+    ) as orchestrator:
+        state = orchestrator.get_state(thread_id)
 
-    print(f"Thread ID: {record.thread_id}")
-    print(f"Request ID: {record.request_id}")
-    print(f"Customer: {record.customer_name}")
-    print(f"Service: {record.service_name}")
-    print(f"Date: {record.reservation_date}")
-    print(f"Time: {record.reservation_time}")
-    print(f"Party size: {record.party_size}")
-    print(f"Status: {record.status}")
-    if record.admin_comment:
-        print(f"Admin comment: {record.admin_comment}")
+    if not state:
+        raise ReservationNotFoundError(
+            f"Reservation workflow state was not found for thread: {thread_id}"
+        )
+
+    print(f"Thread ID: {state.get('thread_id', thread_id)}")
+    if state.get("reservation_request_id"):
+        print(f"Request ID: {state['reservation_request_id']}")
+    print(f"Intent: {state.get('intent', 'unknown')}")
+    print(f"Workflow status: {state.get('workflow_status', 'unknown')}")
+    print(f"Approval status: {state.get('approval_status', 'unknown')}")
+    if state.get("customer_name"):
+        print(f"Customer: {state['customer_name']}")
+    if state.get("car_number"):
+        print(f"Car number: {state['car_number']}")
+    if state.get("service_name"):
+        print(f"Service: {state['service_name']}")
+    if state.get("reservation_date"):
+        print(f"Date: {state['reservation_date']}")
+    if state.get("reservation_time"):
+        print(f"Time: {state['reservation_time']}")
+    if state.get("reservation_period"):
+        print(f"Reservation period: {state['reservation_period']}")
+    if state.get("party_size") is not None:
+        print(f"Party size: {state['party_size']}")
+    if state.get("mcp_write_status"):
+        print(f"MCP write status: {state['mcp_write_status']}")
+    if state.get("mcp_file_path"):
+        print(f"MCP file path: {state['mcp_file_path']}")
+    if state.get("admin_comment"):
+        print(f"Admin comment: {state['admin_comment']}")
+    if state.get("last_error"):
+        print(f"Last error: {state['last_error']}")
     return 0
 
 
@@ -225,6 +309,8 @@ def run_cli(args: argparse.Namespace, settings: AppSettings) -> int:
     if command == "bootstrap":
         validate_local_runtime(settings)
         return 0
+    if command == "ask":
+        return handle_ask_command(args, settings)
     if command == "submit":
         return handle_submit_command(args, settings)
     if command == "approve":

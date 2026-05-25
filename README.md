@@ -91,10 +91,29 @@ This initial implementation includes:
 - guardrails that redact emails and phone numbers before persistence
 - guardrails that block payment-card and authentication data from being stored
 - an MCP server for append-only confirmed reservation writes
+- a unified LangGraph pipeline that connects RAG, HITL approval, and MCP writing
 - project scaffolding for knowledge-base and database assets
 - a basic CI workflow entrypoint
 
 The retrieval, guardrails, and richer booking logic will continue to evolve from this foundation.
+
+## Unified Reservation Pipeline
+
+The main orchestration layer now runs as one LangGraph pipeline:
+
+1. User message enters the graph.
+2. Guardrails sanitize or block unsafe input.
+3. The graph routes either to the FAQ/RAG path or the reservation path.
+4. Reservation requests are stored as `pending_approval` and paused with `interrupt(...)`.
+5. An administrator resumes the workflow with `approve` or `reject`.
+6. Approved reservations call the local MCP tool `write_reservation`.
+7. The MCP server appends the confirmed reservation to `data/mcp/reservations.txt`.
+
+This means the reservation lifecycle now covers:
+
+```text
+initial inquiry -> data gathering -> pending approval -> approved/rejected -> MCP write -> final user response
+```
 
 ## Human In The Loop Approval Flow
 
@@ -161,7 +180,7 @@ python main.py
 
 ## CLI Commands
 
-The application now exposes a small CLI for the HITL approval workflow.
+The application now exposes a CLI for the unified orchestration pipeline.
 
 ### Validate local runtime
 
@@ -175,10 +194,16 @@ or explicitly:
 python main.py bootstrap
 ```
 
+### Ask an informational question
+
+```bash
+python main.py ask --thread-id faq-1001 --message "What is your cancellation policy?"
+```
+
 ### Submit a reservation for human approval
 
 ```bash
-python main.py submit --thread-id booking-1001 --name "Ivan Petrov" --service "Dinner reservation" --date 2026-06-05 --time 19:00 --party-size 4 --message "Please reserve a table for four guests."
+python main.py submit --thread-id booking-1001 --name "Ivan Petrov" --car-number "AB1234CD" --service "Dinner reservation" --date 2026-06-05 --time 19:00 --party-size 4 --message "Please reserve a table for four guests."
 ```
 
 ### Approve a reservation
@@ -186,6 +211,9 @@ python main.py submit --thread-id booking-1001 --name "Ivan Petrov" --service "D
 ```bash
 python main.py approve --thread-id booking-1001 --comment "Approved by admin."
 ```
+
+On approval, the graph also invokes the local MCP writer and, if successful,
+appends the final reservation line to `data/mcp/reservations.txt`.
 
 ### Reject a reservation
 
@@ -202,7 +230,7 @@ python main.py status --thread-id booking-1001
 The same commands can be executed through the bootstrap script:
 
 ```bash
-.\run_local.ps1 submit --thread-id booking-1001 --name "Ivan Petrov" --service "Dinner reservation" --date 2026-06-05 --time 19:00 --party-size 4 --message "Please reserve a table for four guests."
+.\run_local.ps1 submit --thread-id booking-1001 --name "Ivan Petrov" --car-number "AB1234CD" --service "Dinner reservation" --date 2026-06-05 --time 19:00 --party-size 4 --message "Please reserve a table for four guests."
 ```
 
 ## MCP Reservation Writer
@@ -224,6 +252,16 @@ python -m mcp_server.server
 This server is intended to be called by the reservation agent after a booking
 has been approved. Full MCP-specific setup and client integration notes are in
 `README_MCP.md`.
+
+## End-To-End Test Flow
+
+The repository includes integration tests for the full lifecycle:
+
+1. user submits a reservation
+2. the graph pauses on HITL approval
+3. admin approves the request
+4. the graph invokes the MCP tool
+5. the reservation is written to the append-only file
 
 ## Automatic Ollama Model Bootstrap
 
@@ -273,8 +311,35 @@ Run the test suite with:
 pytest --cov=modules --cov=config --cov=mcp_server
 ```
 
+Run the end-to-end orchestration tests with:
+
+```bash
+pytest tests/test_e2e_pipeline.py
+```
+
 Run only the MCP-focused tests with:
 
 ```bash
 pytest tests/test_mcp_server.py tests/test_reservation_writer.py
 ```
+
+## Deployment
+
+For a simple server deployment, package the project into a Python virtual
+environment and run the CLI and MCP server as separate long-lived processes.
+
+Two lightweight options are appropriate:
+
+- `systemd` on Linux:
+  run `python main.py` or a supervising wrapper for the orchestration entrypoint,
+  and run `python -m mcp_server.server` as a separate service.
+- Docker:
+  create one container image for the application and either run the MCP server in
+  the same container as a side process or expose it as a second container in the
+  same compose stack.
+
+In both cases, persist these local paths on durable storage:
+
+- `data/sqlite/`
+- `data/chroma/`
+- `data/mcp/`
