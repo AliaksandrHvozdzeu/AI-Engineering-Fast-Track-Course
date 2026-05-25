@@ -22,6 +22,7 @@ def app_settings() -> AppSettings:
         smtp_host=None,
         smtp_port=25,
         langgraph_checkpoint_db_path="data/sqlite/langgraph_checkpoints.db",
+        mcp_reservations_file_path="data/mcp/reservations.txt",
         chroma_persist_dir="data/chroma",
         sqlite_db_path="data/sqlite/test.db",
         kb_source_dir="data/kb",

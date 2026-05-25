@@ -9,6 +9,8 @@ requests
 pydantic
 pydantic-settings
 python-dotenv
+mcp
+portalocker
 
 pytest
 pytest-cov

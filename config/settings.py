@@ -64,6 +64,10 @@ class AppSettings(BaseSettings):
         default="data/sqlite/langgraph_checkpoints.db",
         description="Relative path to the SQLite-backed LangGraph checkpoint store.",
     )
+    mcp_reservations_file_path: str = Field(
+        default="data/mcp/reservations.txt",
+        description="Relative path to the MCP reservation append-only text file.",
+    )
     chroma_persist_dir: str = Field(
         default="data/chroma",
         description="Relative path to the persistent Chroma store.",
@@ -110,6 +114,12 @@ class AppSettings(BaseSettings):
         """Return the absolute LangGraph checkpoint SQLite database path."""
 
         return PROJECT_ROOT / self.langgraph_checkpoint_db_path
+
+    @property
+    def mcp_reservations_file_full_path(self) -> Path:
+        """Return the absolute MCP reservations text file path."""
+
+        return PROJECT_ROOT / self.mcp_reservations_file_path
 
 
 @lru_cache(maxsize=1)

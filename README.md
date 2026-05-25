@@ -59,8 +59,14 @@ Vector databases are excellent for semantic search, but they are not the right s
 ├── data/
 │   ├── chroma/
 │   ├── kb/
+│   ├── mcp/
 │   ├── seeds/
 │   └── sqlite/
+├── mcp_server/
+│   ├── reservation_writer.py
+│   ├── schemas.py
+│   ├── server.py
+│   └── validation.py
 ├── modules/
 │   ├── admin_notification.py
 │   ├── db_handler.py
@@ -68,7 +74,8 @@ Vector databases are excellent for semantic search, but they are not the right s
 │   ├── ollama_client.py
 │   └── rag_service.py
 ├── tests/
-└── main.py
+├── main.py
+└── README_MCP.md
 ```
 
 ## Current Foundation
@@ -83,6 +90,7 @@ This initial implementation includes:
 - an admin notification adapter for log or email delivery
 - guardrails that redact emails and phone numbers before persistence
 - guardrails that block payment-card and authentication data from being stored
+- an MCP server for append-only confirmed reservation writes
 - project scaffolding for knowledge-base and database assets
 - a basic CI workflow entrypoint
 
@@ -197,6 +205,26 @@ The same commands can be executed through the bootstrap script:
 .\run_local.ps1 submit --thread-id booking-1001 --name "Ivan Petrov" --service "Dinner reservation" --date 2026-06-05 --time 19:00 --party-size 4 --message "Please reserve a table for four guests."
 ```
 
+## MCP Reservation Writer
+
+The repository also contains a lightweight MCP server for confirmed reservation
+writes. It exposes a single tool, `write_reservation`, which appends approved
+reservation data to `data/mcp/reservations.txt` using this exact format:
+
+```text
+Name | Car Number | Reservation Period | Approval Time
+```
+
+Start the server locally with:
+
+```bash
+python -m mcp_server.server
+```
+
+This server is intended to be called by the reservation agent after a booking
+has been approved. Full MCP-specific setup and client integration notes are in
+`README_MCP.md`.
+
 ## Automatic Ollama Model Bootstrap
 
 The startup flow now performs these steps:
@@ -230,6 +258,7 @@ ollama pull nomic-embed-text
 - `SMTP_HOST`: optional SMTP server used in email mode.
 - `SMTP_PORT`: SMTP port used in email mode.
 - `LANGGRAPH_CHECKPOINT_DB_PATH`: SQLite path used to persist LangGraph pause and resume state.
+- `MCP_RESERVATIONS_FILE_PATH`: append-only text file used by the MCP reservation writer server.
 - `CHROMA_PERSIST_DIR`: local folder for persisted Chroma collections.
 - `SQLITE_DB_PATH`: path to the local SQLite database file.
 - `KB_SOURCE_DIR`: folder containing static knowledge documents.
@@ -241,5 +270,11 @@ ollama pull nomic-embed-text
 Run the test suite with:
 
 ```bash
-pytest --cov=modules --cov=config
+pytest --cov=modules --cov=config --cov=mcp_server
+```
+
+Run only the MCP-focused tests with:
+
+```bash
+pytest tests/test_mcp_server.py tests/test_reservation_writer.py
 ```

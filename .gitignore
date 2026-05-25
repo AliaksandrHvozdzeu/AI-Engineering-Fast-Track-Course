@@ -61,3 +61,6 @@ data/sqlite/*
 *.db
 *.sqlite
 *.sqlite3
+
+data/mcp/*
+!data/mcp/.gitkeep

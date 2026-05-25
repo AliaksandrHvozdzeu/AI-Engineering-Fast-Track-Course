@@ -41,3 +41,13 @@ def test_settings_resolve_checkpoint_db_relative_to_project_root() -> None:
     assert settings.langgraph_checkpoint_db_full_path == (
         PROJECT_ROOT / "data/sqlite/langgraph_checkpoints.db"
     )
+
+
+def test_settings_resolve_mcp_reservations_file_relative_to_project_root() -> None:
+    """Relative MCP reservation file paths should resolve from the project root."""
+
+    settings = AppSettings(mcp_reservations_file_path="data/mcp/reservations.txt")
+
+    assert settings.mcp_reservations_file_full_path == (
+        PROJECT_ROOT / "data/mcp/reservations.txt"
+    )
