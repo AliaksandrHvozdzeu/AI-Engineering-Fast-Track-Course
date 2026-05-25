@@ -29,3 +29,15 @@ def test_settings_resolve_kb_path_relative_to_project_root() -> None:
     settings = AppSettings(kb_source_dir="data/kb")
 
     assert settings.kb_source_path == Path(PROJECT_ROOT / "data/kb")
+
+
+def test_settings_resolve_checkpoint_db_relative_to_project_root() -> None:
+    """Relative LangGraph checkpoint paths should resolve from the project root."""
+
+    settings = AppSettings(
+        langgraph_checkpoint_db_path="data/sqlite/langgraph_checkpoints.db"
+    )
+
+    assert settings.langgraph_checkpoint_db_full_path == (
+        PROJECT_ROOT / "data/sqlite/langgraph_checkpoints.db"
+    )

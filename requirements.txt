@@ -2,6 +2,8 @@ langchain
 langchain-community
 langchain-ollama
 langchain-chroma
+langgraph
+langgraph-checkpoint-sqlite
 chromadb
 requests
 pydantic

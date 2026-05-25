@@ -62,6 +62,7 @@ Vector databases are excellent for semantic search, but they are not the right s
 │   ├── seeds/
 │   └── sqlite/
 ├── modules/
+│   ├── admin_notification.py
 │   ├── db_handler.py
 │   ├── guardrails.py
 │   ├── ollama_client.py
@@ -78,10 +79,33 @@ This initial implementation includes:
 - logging configuration
 - a reusable Ollama client wrapper
 - automatic Ollama model bootstrap for missing local models
+- a LangGraph-based HITL reservation approval workflow
+- an admin notification adapter for log or email delivery
+- guardrails that redact emails and phone numbers before persistence
+- guardrails that block payment-card and authentication data from being stored
 - project scaffolding for knowledge-base and database assets
 - a basic CI workflow entrypoint
 
-The RAG orchestration, guardrails, and database modules will be added next.
+The retrieval, guardrails, and richer booking logic will continue to evolve from this foundation.
+
+## Human In The Loop Approval Flow
+
+Reservation creation now supports a human approval step.
+
+1. The workflow collects reservation details from the user-facing request.
+2. It sanitizes the request before persistence or admin review.
+3. It stores the reservation in SQLite with the status `pending_approval`.
+4. It sends a formal request to the administrator through `modules/admin_notification.py`.
+5. It pauses execution using LangGraph `interrupt(...)`.
+6. An administrator sends `approve` or `reject`.
+7. The workflow resumes and updates the reservation status in SQLite.
+8. The user receives the final booking outcome.
+
+### Guardrails behavior
+
+- Email addresses and phone numbers are redacted before the request is saved or forwarded.
+- Payment card numbers, CVV/CVC/PIN values, and password-like content block submission entirely.
+- Blocked requests are not written to SQLite and are not sent to the administrator.
 
 ## Local Setup
 
@@ -127,6 +151,52 @@ Copy-Item .env.example .env
 python main.py
 ```
 
+## CLI Commands
+
+The application now exposes a small CLI for the HITL approval workflow.
+
+### Validate local runtime
+
+```bash
+python main.py
+```
+
+or explicitly:
+
+```bash
+python main.py bootstrap
+```
+
+### Submit a reservation for human approval
+
+```bash
+python main.py submit --thread-id booking-1001 --name "Ivan Petrov" --service "Dinner reservation" --date 2026-06-05 --time 19:00 --party-size 4 --message "Please reserve a table for four guests."
+```
+
+### Approve a reservation
+
+```bash
+python main.py approve --thread-id booking-1001 --comment "Approved by admin."
+```
+
+### Reject a reservation
+
+```bash
+python main.py reject --thread-id booking-1001 --comment "No availability for that slot."
+```
+
+### Check reservation status
+
+```bash
+python main.py status --thread-id booking-1001
+```
+
+The same commands can be executed through the bootstrap script:
+
+```bash
+.\run_local.ps1 submit --thread-id booking-1001 --name "Ivan Petrov" --service "Dinner reservation" --date 2026-06-05 --time 19:00 --party-size 4 --message "Please reserve a table for four guests."
+```
+
 ## Automatic Ollama Model Bootstrap
 
 The startup flow now performs these steps:
@@ -154,6 +224,12 @@ ollama pull nomic-embed-text
 - `OLLAMA_CHAT_MODEL`: chat model used for dialogue generation.
 - `OLLAMA_EMBED_MODEL`: embedding model used for Chroma indexing and retrieval.
 - `OLLAMA_AUTO_PULL_MODELS`: automatically pulls missing Ollama models during startup.
+- `ADMIN_NOTIFICATION_MODE`: administrator notification transport, either `log` or `email`.
+- `ADMIN_EMAIL_TO`: optional recipient email for administrator notifications.
+- `ADMIN_EMAIL_FROM`: optional sender email for administrator notifications.
+- `SMTP_HOST`: optional SMTP server used in email mode.
+- `SMTP_PORT`: SMTP port used in email mode.
+- `LANGGRAPH_CHECKPOINT_DB_PATH`: SQLite path used to persist LangGraph pause and resume state.
 - `CHROMA_PERSIST_DIR`: local folder for persisted Chroma collections.
 - `SQLITE_DB_PATH`: path to the local SQLite database file.
 - `KB_SOURCE_DIR`: folder containing static knowledge documents.

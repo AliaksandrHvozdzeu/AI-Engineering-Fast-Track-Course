@@ -38,6 +38,32 @@ class AppSettings(BaseSettings):
         default=True,
         description="Automatically pull missing Ollama models during startup.",
     )
+    admin_notification_mode: str = Field(
+        default="log",
+        description="Admin notification transport. Supported values: log, email.",
+    )
+    admin_email_to: str | None = Field(
+        default=None,
+        description="Optional administrator recipient email address.",
+    )
+    admin_email_from: str | None = Field(
+        default=None,
+        description="Optional sender email address for admin notifications.",
+    )
+    smtp_host: str | None = Field(
+        default=None,
+        description="Optional SMTP host for email-based admin notifications.",
+    )
+    smtp_port: int = Field(
+        default=25,
+        ge=1,
+        le=65535,
+        description="SMTP port used for admin notification delivery.",
+    )
+    langgraph_checkpoint_db_path: str = Field(
+        default="data/sqlite/langgraph_checkpoints.db",
+        description="Relative path to the SQLite-backed LangGraph checkpoint store.",
+    )
     chroma_persist_dir: str = Field(
         default="data/chroma",
         description="Relative path to the persistent Chroma store.",
@@ -78,6 +104,12 @@ class AppSettings(BaseSettings):
         """Return the absolute knowledge base directory path."""
 
         return PROJECT_ROOT / self.kb_source_dir
+
+    @property
+    def langgraph_checkpoint_db_full_path(self) -> Path:
+        """Return the absolute LangGraph checkpoint SQLite database path."""
+
+        return PROJECT_ROOT / self.langgraph_checkpoint_db_path
 
 
 @lru_cache(maxsize=1)

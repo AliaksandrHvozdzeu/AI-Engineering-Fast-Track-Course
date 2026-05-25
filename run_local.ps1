@@ -31,4 +31,4 @@ else {
 }
 
 Write-Host "Starting application..."
-& $venvPython main.py
+& $venvPython main.py @args
